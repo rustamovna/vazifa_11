@@ -1,18 +1,13 @@
 from django.urls import path
-from rest_framework_simplejwt.views import TokenRefreshView
-from .views import (
-    SignUpView,
-    VerifyCodeApiView,
-    GetNewCodeVerify,
-    ChangeInfoUserApi,
-    UploadPhotoApiView,
-)
+from .views import SignUpView, PhotoDoneAPIView, CustomTokenRefreshView, LoginAPIView , VerifyCodeView , ForgotPasswordView , ResetPasswordView , UpdatePasswordView
 
 urlpatterns = [
-    path("signup/", SignUpView.as_view(), name="signup"),
-    path("verify/", VerifyCodeApiView.as_view(), name="verify-code"),
-    path("verify/new-code/", GetNewCodeVerify.as_view(), name="get-new-code"),
-    path("user/change-info/", ChangeInfoUserApi.as_view(), name="change-info-user"),
-    path("user/photo/", UploadPhotoApiView.as_view(), name="upload-photo"),
-    path("token/refresh/", TokenRefreshView.as_view(), name="token-refresh"),
+    path('login/', LoginAPIView.as_view()),
+    path('signup/', SignUpView.as_view()),
+    path('verify-code/', VerifyCodeView.as_view(), name='verify_code'),  
+    path('photo-done/', PhotoDoneAPIView.as_view()),
+    path('token/refresh/', CustomTokenRefreshView.as_view()),
+    path("forgot-password/", ForgotPasswordView.as_view()),
+    path("reset-password/", ResetPasswordView.as_view()),
+    path("update-password/", UpdatePasswordView.as_view()),
 ]

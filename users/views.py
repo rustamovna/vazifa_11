@@ -1,90 +1,54 @@
 from django.shortcuts import render
-from django.utils import timezone
-from django.contrib.auth import get_user_model
-from datetime import timedelta
-import random
-
-from rest_framework.views import APIView
+from rest_framework import status, generics, permissions
 from rest_framework.response import Response
-from rest_framework import status
-from rest_framework.generics import ListCreateAPIView, UpdateAPIView
-from rest_framework.permissions import AllowAny, IsAuthenticated
-
+from rest_framework.views import APIView
+from rest_framework_simplejwt.views import TokenRefreshView
+from .serializers import SignUpSerializer, PhotoDoneSerializer, TokenRefreshSerializer , LoginSerializer , VerifyCodeSerializer , ResetPasswordSerializer , UpdatePasswordSerializer , ForgotPasswordSerializer
 from .models import CustomUser
-from .serializers import (
-    ChangeInfoUserSerializer,
-    SignUpSerializer,
-    PhotoSerializer,
-)
-
-User = get_user_model()
-
+from rest_framework.generics import ListCreateAPIView , UpdateAPIView
+from rest_framework.permissions import AllowAny , IsAuthenticated
 
 class SignUpView(ListCreateAPIView):
     queryset = CustomUser.objects.all()
     serializer_class = SignUpSerializer
-    permission_classes = [AllowAny]
+    permission_classes = [AllowAny , ]
 
 
-class VerifyCodeApiView(APIView):
+class PhotoDoneAPIView(UpdateAPIView):
+    serializer_class = PhotoDoneSerializer
     permission_classes = [IsAuthenticated]
 
+    def get_object(self):
+        return self.request.user
+
+
+class CustomTokenRefreshView(TokenRefreshView):
+    serializer_class = TokenRefreshSerializer
+
+
+class LoginAPIView(APIView):
     def post(self, request):
-        code = request.data.get("code")
-        user = request.user  
+        serializer = LoginSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        return Response(serializer.validated_data, status=status.HTTP_200_OK)
 
-        if not code:
-            return Response({"error": "Kod kiritilmadi"}, status=status.HTTP_400_BAD_REQUEST)
+class VerifyCodeView(APIView):
+    def post(self, request):
+        serializer = VerifyCodeSerializer(data=request.data)
+        if serializer.is_valid():
+            return Response(serializer.validated_data, status=status.HTTP_200_OK)
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
-        if user.verification_code == code and user.code_expire > timezone.now():
-            user.is_verified = True
-            user.save()
-            return Response({"success": "Kod tasdiqlandi"}, status=status.HTTP_200_OK)
-
-        return Response({"error": "Kod noto‘g‘ri yoki eskirgan"}, status=status.HTTP_400_BAD_REQUEST)
-
-    def check_verify(self, user):
-        return user.is_verified
-
-
-class GetNewCodeVerify(APIView):
-    permission_classes = [IsAuthenticated]
-
-    def get(self, request):
-        user = request.user
-        new_code = random.randint(1000, 9999)
-        user.verification_code = new_code
-        user.code_expire = timezone.now() + timedelta(minutes=5)
-        user.save()
-
-        return Response(
-            {"message": "Yangi kod yuborildi", "code": new_code}, 
-            status=status.HTTP_200_OK
-        )
-
-    def check_verification(self, user):
-        return user.is_verified
+class ForgotPasswordView(generics.CreateAPIView):
+    serializer_class = ForgotPasswordSerializer
+    permission_classes = [permissions.AllowAny]
 
 
-class ChangeInfoUserApi(UpdateAPIView):
-    queryset = User.objects.all()
-    serializer_class = ChangeInfoUserSerializer
-    permission_classes = [IsAuthenticated]
-
-    def get_object(self):
-        return self.request.user
-
-    def update(self, request, *args, **kwargs):
-        return super().update(request, *args, **kwargs)
-
-    def partial_update(self, request, *args, **kwargs):
-        return super().partial_update(request, *args, **kwargs)
+class ResetPasswordView(generics.CreateAPIView):
+    serializer_class = ResetPasswordSerializer
+    permission_classes = [permissions.AllowAny]
 
 
-class PhotoDoneApi(UpdateAPIView):
-    queryset = User.objects.all()
-    serializer_class = PhotoSerializer
-    permission_classes = [IsAuthenticated]
-
-    def get_object(self):
-        return self.request.user
+class UpdatePasswordView(generics.CreateAPIView):
+    serializer_class = UpdatePasswordSerializer
+    permission_classes = [permissions.IsAuthenticated]

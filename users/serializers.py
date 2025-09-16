@@ -1,111 +1,197 @@
 from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
-from django.contrib.auth import get_user_model
+from shared.sms_servic import send_phone
+from django.contrib.auth.hashers import make_password
+from .models import CustomUser, CodeVerified, VIA_PHONE, PHOTO_DONE , CODE_VERIFIED
+from rest_framework_simplejwt.serializers import TokenRefreshSerializer as JwtTokenRefreshSerializer
+from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
 
-from shared.utility import chech_email_or_phone_number
-from .models import CustomUser, VIA_EMAIL, VIA_PHONE
 
-
-User = get_user_model()
 class SignUpSerializer(serializers.ModelSerializer):
     id = serializers.UUIDField(read_only=True)
     auth_type = serializers.CharField(required=False, read_only=True)
     auth_status = serializers.CharField(required=False, read_only=True)
-    email_phone_number = serializers.CharField(required=False)
+    phone_number = serializers.CharField(required=True)
 
     class Meta:
         model = CustomUser
-        fields = ['id', 'auth_type', 'auth_status']
+        fields = ['id', 'auth_type', 'auth_status', 'phone_number']
 
     def create(self, validated_data):
-        user = super(SignUpSerializer, self).create(validated_data)
-        if user.auth_type == VIA_EMAIL:
-            code = user.create_verify_code(VIA_EMAIL)
-        elif user.auth_type == VIA_PHONE:
-            code = user.create_verify_code(VIA_PHONE)
-        user.save()
+        user = super().create(validated_data)
+
+        code = user.create_verify_code(VIA_PHONE)
+        send_phone(user.phone_number, code)
+
         return user
 
-    def validate(self, data):
-        super(SignUpSerializer, self).validate(data)
-        return self.auth_validate(data)
-
-    @staticmethod
-    def auth_validate(data):
-        user_input = str(data.get('email_phone_number')).lower()
-        input_type = chech_email_or_phone_number(user_input)
-
-        if input_type == "email":
-            data = {
-                "email": user_input,
-                "auth_type": VIA_EMAIL
-            }
-        elif input_type == "phone":
-            data = {
-                "phone_number": user_input,
-                "auth_type": VIA_PHONE
-            }
-        else:
-            raise ValidationError({
-                'success': False,
-                'message': "To‘g‘ri telefon raqam yoki email kiriting"
-            })
+    def validate_phone_number(self, data):
+        if data and CustomUser.objects.filter(phone_number=data).exists():
+            raise ValidationError('Bu telefon raqam mavjud')
         return data
 
-    def validate_email_phone_number(self, value):
-        value = value.lower()
-        if value and CustomUser.objects.filter(email=value).exists():
-            raise ValidationError({
-                "success": False,
-                "message": "Bu email allaqachon ma'lumotlar bazasida bor"
-            })
-        elif value and CustomUser.objects.filter(phone_number=value).exists():
-            raise ValidationError({
-                "success": False,
-                "message": "Bu telefon raqami allaqachon ma'lumotlar bazasida bor"
-            })
-        return value
-
-
     def to_representation(self, instance):
-        data = super(SignUpSerializer, self).to_representation(instance)
+        data = super().to_representation(instance)
         data.update(instance.token())
         return data
 
 
-class ChangeInfoUserSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = User
-        fields = ["username", "first_name", "last_name", "email", "photo"]
-        extra_kwargs = {
-            "username": {"required": False},
-            "email": {"required": False}
-        }
-        
-    def validate_username(self, value):
-        if User.objects.filter(username=value).exists():
-            raise serializers.ValidationError("Bunday username mavjud!")
-        return value
+class VerifyCodeSerializer(serializers.Serializer):
+    phone_number = serializers.CharField(required=True)
+    code = serializers.CharField(required=True)
 
-    def validate(self, data):
-        if "email" in data and not data["email"].endswith("@gmail.com"):
-            raise serializers.ValidationError("Faqat @gmail.com emailga ruxsat berilgan")
+    def validate(self, attrs):
+        phone = attrs.get("phone_number")
+        code = attrs.get("code")
+
+        try:
+            user = CustomUser.objects.get(phone_number=phone)
+        except CustomUser.DoesNotExist:
+            raise ValidationError("Bunday foydalanuvchi mavjud emas!")
+
+        verify = CodeVerified.objects.filter(user=user, code=code, code_status=False).order_by('-id').first()
+        if not verify:
+            raise ValidationError("Kod noto‘g‘ri yoki eskirgan!")
+
+        verify.code_status = True
+        verify.save(update_fields=["code_status"])
+
+        user.auth_status = CODE_VERIFIED  
+        user.save(update_fields=["auth_status"])
+
+        return {
+            "message": "Telefon raqam tasdiqlandi!",
+            "tokens": user.token()
+        }
+
+
+
+class PhotoDoneSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = CustomUser
+        fields = ['id', 'photo', 'auth_status']
+
+    def update(self, instance, validated_data):
+        photo = validated_data.get('photo', None)
+        if photo:
+            instance.photo = photo
+            instance.auth_status = PHOTO_DONE
+            instance.save(update_fields=['photo', 'auth_status'])
+        return instance
+
+
+class LoginSerializer(serializers.Serializer):
+    phone_number = serializers.CharField(write_only=True)
+    access_token = serializers.CharField(read_only=True)
+    refresh_token = serializers.CharField(read_only=True)
+
+    def validate(self, attrs):
+        phone_number = attrs.get("phone_number")
+        if not phone_number:
+            raise ValidationError("Telefon raqam kiritilishi shart!")
+
+        try:
+            user = CustomUser.objects.get(phone_number=phone_number)
+        except CustomUser.DoesNotExist:
+            raise ValidationError("Bunday foydalanuvchi mavjud emas!")
+
+        if user.auth_status != CODE_VERIFIED:
+            raise ValidationError("Telefon raqam hali tasdiqlanmagan!")
+
+        tokens = user.token()
+        return {
+            "access_token": tokens["access_token"],
+            "refresh_token": tokens["refresh_token"]
+        }
+
+
+class TokenRefreshSerializer(JwtTokenRefreshSerializer):
+    def validate(self, attrs):
+        try:
+            data = super().validate(attrs)
+        except TokenError as e:
+            raise InvalidToken(e.args[0])
         return data
 
-    
-    def update(self, instance, validated_data):
-        for field, value in validated_data.items():
-            setattr(instance, field, value)
-        instance.save()
-        return instance
 
 
-class PhotoSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = User
-        fields = ["photo"]
 
-    def update(self, instance, validated_data):
-        instance.photo = validated_data.get("photo", instance.photo)
-        instance.save()
-        return instance
+class ForgotPasswordSerializer(serializers.Serializer):
+    phone_number = serializers.CharField()
+
+    def validate(self, attrs):
+        phone = attrs.get("phone_number")
+        try:
+            user = CustomUser.objects.get(phone_number=phone)
+        except CustomUser.DoesNotExist:
+            raise serializers.ValidationError({"phone_number": "Bunday foydalanuvchi yo'q!"})
+        attrs["user"] = user
+        return attrs
+
+    def create(self, validated_data):
+        user = validated_data["user"]
+        user.create_verify_code(verify_type=VIA_PHONE)
+        return {"detail": "Tasdiqlash kodi yuborildi!"}
+
+
+class ResetPasswordSerializer(serializers.Serializer):
+    phone_number = serializers.CharField()
+    code = serializers.CharField()
+    new_password = serializers.CharField(write_only=True, min_length=6)
+
+    def validate(self, attrs):
+        phone = attrs.get("phone_number")
+        code = attrs.get("code")
+        password = attrs.get("new_password")
+
+        try:
+            user = CustomUser.objects.get(phone_number=phone)
+        except CustomUser.DoesNotExist:
+            raise serializers.ValidationError({"phone_number": "Bunday foydalanuvchi yo'q!"})
+
+        try:
+            code_obj = user.verify_codes.filter(code=code, code_status=False).latest("created_at")
+        except CodeVerified.DoesNotExist:
+            raise serializers.ValidationError({"code": "Kod xato yoki eskirgan!"})
+
+        if code_obj.is_expired():
+            raise serializers.ValidationError({"code": "Kod muddati tugagan!"})
+
+        attrs["user"] = user
+        attrs["code_obj"] = code_obj
+        attrs["new_password"] = password
+        return attrs
+
+    def create(self, validated_data):
+        user = validated_data["user"]
+        password = validated_data["new_password"]
+        code_obj = validated_data["code_obj"]
+
+        user.password = make_password(password)
+        user.save(update_fields=["password"])
+
+        code_obj.code_status = True
+        code_obj.save(update_fields=["code_status"])
+        return {"detail": "Parol muvafaqiyatli o'zgartirildi!"}
+
+
+class UpdatePasswordSerializer(serializers.Serializer):
+    old_password = serializers.CharField(write_only=True)
+    new_password = serializers.CharField(write_only=True, min_length=6)
+
+    def validate(self, attrs):
+        user = self.context["request"].user
+        old_password = attrs.get("old_password")
+
+        if not user.check_password(old_password):
+            raise serializers.ValidationError({"old_password": "Eski parol xato"})
+
+        attrs["user"] = user
+        return attrs
+
+    def create(self, validated_data):
+        user = validated_data["user"]
+        new_password = validated_data["new_password"]
+        user.set_password(new_password)
+        user.save(update_fields=["password"])
+        return {"detail": "Parol yangilandi!"}
